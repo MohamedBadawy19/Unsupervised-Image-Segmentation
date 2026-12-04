@@ -1,2 +1,2 @@
-"""Algorithm contracts for Unsupervised Image Segmentation."""
+"""Role-owned algorithm contracts for Unsupervised Image Segmentation."""
 

@@ -13,7 +13,7 @@ Starter GUI for Computer Vision Project 4.
 - Agglomerative segmentation
 - Mean-shift segmentation
 
-The interface and operation wiring are complete. Algorithm implementations intentionally live as empty stubs in `core/segmentation.py`, ready for the team to divide and implement.
+The interface and operation wiring are complete. Algorithm implementations are intentionally empty stubs, split by team role; see [TEAM_ROLES.md](TEAM_ROLES.md).
 
 ## Run
 
