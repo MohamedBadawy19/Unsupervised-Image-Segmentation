@@ -10,7 +10,7 @@ from gui.image_io import to_gray
 def run_feature(operation: str, image: np.ndarray, params: dict) -> np.ndarray:
     """Dispatch an operation to its intentionally unimplemented core contract."""
     dispatch = {
-        "Optimal Threshold": lambda: thresholding.optimal_threshold(to_gray(image)),
+        "Optimal Threshold": lambda: thresholding.optimal_threshold(to_gray(image), **params),
         "Otsu": lambda: thresholding.otsu_threshold(to_gray(image)),
         "Spectral Threshold": lambda: thresholding.spectral_threshold(to_gray(image), **params),
         "Local Threshold": lambda: local_clustering.local_threshold(to_gray(image), **params),

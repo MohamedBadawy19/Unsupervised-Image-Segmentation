@@ -1,15 +1,36 @@
 """Operation selector and parameter controls."""
 from __future__ import annotations
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QComboBox, QDoubleSpinBox, QFormLayout, QFrame,
-                               QGroupBox, QPushButton, QSpinBox, QVBoxLayout, QWidget)
+                               QGroupBox, QHBoxLayout, QLabel, QPushButton, QSlider,
+                               QSpinBox, QVBoxLayout, QWidget)
 
 
 OPERATIONS = {
     "Thresholding": ["Optimal Threshold", "Otsu", "Spectral Threshold", "Local Threshold"],
     "Segmentation": ["K-Means", "Region Growing", "Agglomerative", "Mean Shift"],
 }
+
+
+class ParameterSlider(QWidget):
+    """Horizontal integer slider that displays its current value."""
+
+    def __init__(self, name: str, default: int, low: int, high: int) -> None:
+        super().__init__()
+        self.setObjectName(name)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.slider = QSlider(Qt.Horizontal)
+        self.slider.setRange(low, high)
+        self.slider.setValue(default)
+        self.value_label = QLabel(str(default))
+        self.slider.valueChanged.connect(lambda value: self.value_label.setText(str(value)))
+        layout.addWidget(self.slider, 1)
+        layout.addWidget(self.value_label)
+
+    def value(self) -> int:
+        return self.slider.value()
 
 
 class Sidebar(QFrame):
@@ -50,6 +71,7 @@ class Sidebar(QFrame):
         while self.form.rowCount():
             self.form.removeRow(0)
         specs = {
+            "Optimal Threshold": [("Max Iterations", "max_iter", 100, 1, 1000)],
             "Spectral Threshold": [("Levels", "levels", 3, 2, 10)],
             "Local Threshold": [("Window Size", "window_size", 31, 3, 255)],
             "K-Means": [("Clusters", "clusters", 3, 2, 20)],
@@ -58,10 +80,13 @@ class Sidebar(QFrame):
             "Mean Shift": [("Bandwidth", "bandwidth", 25.0, 1.0, 255.0)],
         }.get(operation, [])
         for label, name, default, low, high in specs:
-            control = QDoubleSpinBox() if isinstance(default, float) else QSpinBox()
-            control.setObjectName(name)
-            control.setRange(low, high)
-            control.setValue(default)
+            if name == "max_iter":
+                control = ParameterSlider(name, default, low, high)
+            else:
+                control = QDoubleSpinBox() if isinstance(default, float) else QSpinBox()
+                control.setObjectName(name)
+                control.setRange(low, high)
+                control.setValue(default)
             self.form.addRow(label, control)
 
     def parameters(self) -> dict:
