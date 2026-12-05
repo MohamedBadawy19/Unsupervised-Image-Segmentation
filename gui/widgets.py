@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import numpy as np
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QFrame, QLabel, QVBoxLayout, QWidget
 
 from gui.image_io import to_pixmap
@@ -56,4 +57,52 @@ class ImageViewer(QFrame):
             return
         pixmap = to_pixmap(self._image)
         self.canvas.setPixmap(pixmap.scaled(self.canvas.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
+
+
+class HistogramView(QFrame):
+    """Lightweight 256-bin histogram plot rendered with Qt, not OpenCV."""
+
+    def __init__(self, title: str) -> None:
+        super().__init__()
+        self._histogram: np.ndarray | None = None
+        self.setMinimumHeight(150)
+        self.setFrameShape(QFrame.StyledPanel)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(8, 5, 8, 5)
+        self.title = QLabel(title)
+        self.title.setStyleSheet("font-weight:600; color:#cdd6f4;")
+        layout.addWidget(self.title)
+
+    def set_histogram(self, values: np.ndarray | None) -> None:
+        """Display the 256-bin array returned by the project's histogram function."""
+        self._histogram = None if values is None else np.asarray(values).reshape(-1)
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        super().paintEvent(event)
+        painter = QPainter(self)
+        plot = self.rect().adjusted(42, 32, -12, -24)
+        painter.setRenderHint(QPainter.Antialiasing, False)
+        painter.setPen(QPen(QColor("#585b70"), 1))
+        painter.drawLine(plot.bottomLeft(), plot.bottomRight())
+        painter.drawLine(plot.bottomLeft(), plot.topLeft())
+
+        if self._histogram is None or self._histogram.size == 0:
+            painter.setPen(QColor("#6c7086"))
+            painter.drawText(plot, Qt.AlignCenter, "No image selected")
+            return
+
+        values = self._histogram[:256]
+        maximum = int(values.max())
+        if maximum <= 0:
+            return
+        painter.setPen(QPen(QColor("#89b4fa"), 1))
+        for index, count in enumerate(values):
+            x = plot.left() + (index / 255) * plot.width()
+            y = plot.bottom() - (int(count) / maximum) * plot.height()
+            painter.drawLine(int(x), plot.bottom(), int(x), int(y))
+
+        painter.setPen(QColor("#a6adc8"))
+        painter.drawText(plot.left() - 30, plot.bottom() + 16, "0")
+        painter.drawText(plot.right() - 14, plot.bottom() + 16, "255")
 

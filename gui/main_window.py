@@ -4,14 +4,15 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtGui import QAction, QKeySequence
-from PySide6.QtWidgets import (QFileDialog, QGridLayout, QHBoxLayout, QLabel,
-                               QMainWindow, QMessageBox, QPushButton, QStatusBar,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QComboBox, QFileDialog, QGridLayout, QHBoxLayout,
+                               QLabel, QMainWindow, QMessageBox, QPushButton,
+                               QStatusBar, QVBoxLayout, QWidget)
 
+from core.thresholding import histogram
 from gui.features import run_feature
-from gui.image_io import load_image
+from gui.image_io import load_image, to_gray
 from gui.sidebar import Sidebar
-from gui.widgets import ImageViewer
+from gui.widgets import HistogramView, ImageViewer
 
 
 class MainWindow(QMainWindow):
@@ -45,8 +46,16 @@ class MainWindow(QMainWindow):
         clear_button = QPushButton("Clear Results")
         clear_button.clicked.connect(self.clear_results)
         toolbar.addWidget(clear_button)
+        toolbar.addSpacing(12)
+        toolbar.addWidget(QLabel("Output window:"))
+        self.output_window = QComboBox()
+        for index in range(4):
+            self.output_window.addItem(f"Window {index + 1}", index)
+        self.output_window.setCurrentIndex(1)
+        self.output_window.setToolTip("Choose the panel that receives the operation result.")
+        toolbar.addWidget(self.output_window)
         toolbar.addStretch(1)
-        toolbar.addWidget(QLabel("Select an image panel, then choose an operation."))
+        toolbar.addWidget(QLabel("Select an input panel, an operation, and an output window."))
         workspace_layout.addLayout(toolbar)
 
         grid = QGridLayout()
@@ -55,6 +64,12 @@ class MainWindow(QMainWindow):
             viewer.selected.connect(self._select_viewer)
             grid.addWidget(viewer, index // 2, index % 2)
         workspace_layout.addLayout(grid, 1)
+        histogram_row = QHBoxLayout()
+        self.input_histogram = HistogramView("Input Histogram")
+        self.output_histogram = HistogramView("Output Histogram")
+        histogram_row.addWidget(self.input_histogram)
+        histogram_row.addWidget(self.output_histogram)
+        workspace_layout.addLayout(histogram_row)
         layout.addWidget(workspace, 1)
         self._select_viewer(0)
         self.setStatusBar(QStatusBar())
@@ -86,6 +101,8 @@ class MainWindow(QMainWindow):
             return
         try:
             self.viewers[self._active_id].set_image(load_image(filename))
+            self._show_input_histogram(self.viewers[self._active_id].image)
+            self.output_histogram.set_histogram(None)
             self.statusBar().showMessage(f"Loaded {Path(filename).name}")
         except Exception as error:
             QMessageBox.critical(self, "Open failed", str(error))
@@ -95,24 +112,31 @@ class MainWindow(QMainWindow):
             viewer.canvas.setText("Output will appear here")
             viewer.canvas.setPixmap(None)
             viewer._image = None
+        self.output_histogram.set_histogram(None)
 
     def _run_operation(self, operation: str, params: dict) -> None:
         source = self.viewers[self._active_id].image
         if source is None:
             QMessageBox.information(self, "No image", "Load an image into the selected panel first.")
             return
-        target = self.viewers[(self._active_id + 1) % len(self.viewers)]
+        target = self.viewers[self.output_window.currentData()]
         try:
             result = run_feature(operation, source, params)
             if result is None:
                 raise NotImplementedError(f"{operation} has not returned an image yet.")
             target.set_image(result)
+            self._show_input_histogram(source)
+            self.output_histogram.set_histogram(histogram(to_gray(result)))
             self._select_viewer(target.viewer_id)
-            self.statusBar().showMessage(f"Completed: {operation}")
+            self.statusBar().showMessage(f"Completed: {operation} → Window {target.viewer_id + 1}")
         except NotImplementedError:
             QMessageBox.information(
-                self, "Algorithm stub", f"{operation} is ready to be implemented in core/segmentation.py."
+                self, "Algorithm stub", f"{operation} is ready to be implemented in its corresponding core module."
             )
         except Exception as error:
             QMessageBox.critical(self, "Operation failed", str(error))
+
+    def _show_input_histogram(self, image) -> None:
+        """Render the supplied input using the team's histogram implementation."""
+        self.input_histogram.set_histogram(histogram(to_gray(image)))
 

@@ -22,7 +22,7 @@ A desktop application for exploring classical image thresholding and unsupervise
 
 ## Interface
 
-The application includes a dark-themed workspace with four selectable image panels. Load an image into any panel, select an operation from the sidebar, configure its parameters, and run it to send the result to the next panel.
+The application includes a dark-themed workspace with four selectable image panels. Load an image into any panel, select an operation from the sidebar, configure its parameters, choose the destination panel, and run it. Input and output histograms are displayed beneath the workspace using the project's from-scratch histogram function.
 
 ## Project structure
 
