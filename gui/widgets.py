@@ -24,7 +24,7 @@ class ImageViewer(QFrame):
         layout.setContentsMargins(5, 5, 5, 5)
         self.title = QLabel(title)
         self.title.setStyleSheet("font-weight:600; color:#cdd6f4; padding:3px;")
-        self.canvas = QLabel("Open an image")
+        self.canvas = QLabel("Open an image or send an output here")
         self.canvas.setAlignment(Qt.AlignCenter)
         self.canvas.setStyleSheet("color:#6c7086; background:#11111b;")
         layout.addWidget(self.title)
@@ -38,6 +38,12 @@ class ImageViewer(QFrame):
     def set_image(self, image: np.ndarray) -> None:
         self._image = image.copy()
         self._render()
+
+    def clear(self) -> None:
+        """Remove the image while keeping this panel available as input or output."""
+        self._image = None
+        self.canvas.setPixmap(None)
+        self.canvas.setText("Open an image or send an output here")
 
     def set_active(self, active: bool) -> None:
         self._active = active

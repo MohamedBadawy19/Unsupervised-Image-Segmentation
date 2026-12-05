@@ -43,9 +43,12 @@ class MainWindow(QMainWindow):
         open_button = QPushButton("Open Image")
         open_button.clicked.connect(self.open_image)
         toolbar.addWidget(open_button)
-        clear_button = QPushButton("Clear Results")
-        clear_button.clicked.connect(self.clear_results)
-        toolbar.addWidget(clear_button)
+        clear_selected_button = QPushButton("Clear Selected")
+        clear_selected_button.clicked.connect(self.clear_selected)
+        toolbar.addWidget(clear_selected_button)
+        clear_all_button = QPushButton("Clear All")
+        clear_all_button.clicked.connect(self.clear_all)
+        toolbar.addWidget(clear_all_button)
         toolbar.addSpacing(12)
         toolbar.addWidget(QLabel("Output window:"))
         self.output_window = QComboBox()
@@ -53,13 +56,17 @@ class MainWindow(QMainWindow):
             self.output_window.addItem(f"Window {index + 1}", index)
         self.output_window.setCurrentIndex(1)
         self.output_window.setToolTip("Choose the panel that receives the operation result.")
+        self.output_window.currentIndexChanged.connect(self._refresh_output_histogram)
         toolbar.addWidget(self.output_window)
         toolbar.addStretch(1)
         toolbar.addWidget(QLabel("Select an input panel, an operation, and an output window."))
         workspace_layout.addLayout(toolbar)
 
         grid = QGridLayout()
-        self.viewers = [ImageViewer("Input" if i == 0 else f"Output {i}", i) for i in range(4)]
+        self.viewers = [
+            ImageViewer(f"Window {index + 1} — Input / Output", index)
+            for index in range(4)
+        ]
         for index, viewer in enumerate(self.viewers):
             viewer.selected.connect(self._select_viewer)
             grid.addWidget(viewer, index // 2, index % 2)
@@ -92,6 +99,8 @@ class MainWindow(QMainWindow):
         self.active_label.setText(str(viewer_id + 1))
         for viewer in self.viewers:
             viewer.set_active(viewer.viewer_id == viewer_id)
+        image = self.viewers[viewer_id].image
+        self.input_histogram.set_histogram(None if image is None else histogram(to_gray(image)))
 
     def open_image(self) -> None:
         filename, _ = QFileDialog.getOpenFileName(
@@ -102,17 +111,25 @@ class MainWindow(QMainWindow):
         try:
             self.viewers[self._active_id].set_image(load_image(filename))
             self._show_input_histogram(self.viewers[self._active_id].image)
-            self.output_histogram.set_histogram(None)
+            self._refresh_output_histogram()
             self.statusBar().showMessage(f"Loaded {Path(filename).name}")
         except Exception as error:
             QMessageBox.critical(self, "Open failed", str(error))
 
-    def clear_results(self) -> None:
-        for viewer in self.viewers[1:]:
-            viewer.canvas.setText("Output will appear here")
-            viewer.canvas.setPixmap(None)
-            viewer._image = None
+    def clear_selected(self) -> None:
+        """Clear only the currently selected input/output panel."""
+        self.viewers[self._active_id].clear()
+        self.input_histogram.set_histogram(None)
+        self._refresh_output_histogram()
+        self.statusBar().showMessage(f"Cleared Window {self._active_id + 1}")
+
+    def clear_all(self) -> None:
+        """Clear all four panels, leaving each available for new input or output."""
+        for viewer in self.viewers:
+            viewer.clear()
+        self.input_histogram.set_histogram(None)
         self.output_histogram.set_histogram(None)
+        self.statusBar().showMessage("Cleared all windows")
 
     def _run_operation(self, operation: str, params: dict) -> None:
         source = self.viewers[self._active_id].image
@@ -127,7 +144,6 @@ class MainWindow(QMainWindow):
             target.set_image(result)
             self._show_input_histogram(source)
             self.output_histogram.set_histogram(histogram(to_gray(result)))
-            self._select_viewer(target.viewer_id)
             self.statusBar().showMessage(f"Completed: {operation} → Window {target.viewer_id + 1}")
         except NotImplementedError:
             QMessageBox.information(
@@ -139,4 +155,9 @@ class MainWindow(QMainWindow):
     def _show_input_histogram(self, image) -> None:
         """Render the supplied input using the team's histogram implementation."""
         self.input_histogram.set_histogram(histogram(to_gray(image)))
+
+    def _refresh_output_histogram(self) -> None:
+        """Show the histogram of the panel currently selected as the output target."""
+        image = self.viewers[self.output_window.currentData()].image
+        self.output_histogram.set_histogram(None if image is None else histogram(to_gray(image)))
 
