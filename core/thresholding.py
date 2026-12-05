@@ -60,55 +60,54 @@ def spectral_threshold(image: np.ndarray, levels: int) -> np.ndarray:
     if levels < 2 or levels > 256:
         raise ValueError("levels must be between 2 and 256")
 
-    # Calculate cumulative histogram and cumulative intensity sums
+    # Use dynamic programming instead of enumerating every threshold tuple.
+    # A partition's between-class variance differs from sum(count * mean**2)
+    # only by a constant, so each intensity interval has score sum**2 / count.
     cumulative_count = np.cumsum(hist)
     cumulative_sum = np.cumsum(np.arange(256) * hist)
+    prefix_count = np.concatenate(([0], cumulative_count))
+    prefix_sum = np.concatenate(([0], cumulative_sum))
 
-    total_sum = cumulative_sum[-1]
-    best_variance = -1
-    best_thresholds = None
+    def interval_score(start: int, end: int) -> float:
+        count = prefix_count[end + 1] - prefix_count[start]
+        if count == 0:
+            return -np.inf
+        intensity_sum = prefix_sum[end + 1] - prefix_sum[start]
+        intensity_sum = float(intensity_sum)
+        return intensity_sum * intensity_sum / float(count)
 
-    # Number of thresholds = number of classes - 1
-    from itertools import combinations
+    # dp[class_count - 1, end] is the best score for partitioning intensities
+    # 0..end into class_count non-empty classes. Store split points to rebuild
+    # the optimal thresholds after the final class has been considered.
+    dp = np.full((levels, 256), -np.inf, dtype=np.float64)
+    split_at = np.full((levels, 256), -1, dtype=np.int16)
 
-    for thresholds in combinations(range(255), levels - 1):
+    for end in range(256):
+        dp[0, end] = interval_score(0, end)
 
-        class_bounds = (-1,) + thresholds + (255,)
-        total_variance = 0
-        valid = True
+    for class_index in range(1, levels):
+        # Leave at least one intensity value for each earlier class and this one.
+        for end in range(class_index, 256):
+            for split in range(class_index, end + 1):
+                previous = dp[class_index - 1, split - 1]
+                if not np.isfinite(previous):
+                    continue
+                score = previous + interval_score(split, end)
+                if score > dp[class_index, end]:
+                    dp[class_index, end] = score
+                    split_at[class_index, end] = split
 
-        # Calculate between-class variance for all classes
-        for i in range(levels):
-            start = class_bounds[i] + 1
-            end = class_bounds[i + 1]
-
-            count = cumulative_count[end]
-            intensity_sum = cumulative_sum[end]
-
-            if start > 0:
-                count -= cumulative_count[start - 1]
-                intensity_sum -= cumulative_sum[start - 1]
-
-            if count == 0:
-                valid = False
-                break
-
-            weight = count / total_pixels
-            mean = intensity_sum / count
-            global_mean = total_sum / total_pixels
-
-            total_variance += weight * (mean - global_mean) ** 2
-
-        if valid and total_variance > best_variance:
-            best_variance = total_variance
-            best_thresholds = thresholds
-
-    if best_thresholds is None:
+    if not np.isfinite(dp[levels - 1, 255]):
         raise ValueError("Could not find valid thresholds for this image")
+
+    thresholds = [0] * (levels - 1)
+    end = 255
+    for class_index in range(levels - 1, 0, -1):
+        split = int(split_at[class_index, end])
+        thresholds[class_index - 1] = split
+        end = split - 1
 
     # Assign an intensity level to each class
     class_values = np.linspace(0, 255, levels).astype(np.uint8)
-
-    result = np.digitize(image, bins=best_thresholds)
-
+    result = np.digitize(image, bins=thresholds)
     return class_values[result]
