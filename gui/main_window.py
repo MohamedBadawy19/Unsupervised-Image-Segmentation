@@ -99,8 +99,7 @@ class MainWindow(QMainWindow):
         self.active_label.setText(str(viewer_id + 1))
         for viewer in self.viewers:
             viewer.set_active(viewer.viewer_id == viewer_id)
-        image = self.viewers[viewer_id].image
-        self.input_histogram.set_histogram(None if image is None else histogram(to_gray(image)))
+        self._show_input_histogram(self.viewers[viewer_id].image)
 
     def open_image(self) -> None:
         filename, _ = QFileDialog.getOpenFileName(
@@ -142,8 +141,8 @@ class MainWindow(QMainWindow):
             if result is None:
                 raise NotImplementedError(f"{operation} has not returned an image yet.")
             target.set_image(result)
-            self._show_input_histogram(source)
             self.output_histogram.set_histogram(histogram(to_gray(result)))
+            self._show_input_histogram(source)
             self.statusBar().showMessage(f"Completed: {operation} → Window {target.viewer_id + 1}")
         except NotImplementedError:
             QMessageBox.information(
@@ -154,7 +153,8 @@ class MainWindow(QMainWindow):
 
     def _show_input_histogram(self, image) -> None:
         """Render the supplied input using the team's histogram implementation."""
-        self.input_histogram.set_histogram(histogram(to_gray(image)))
+        values = None if image is None else histogram(to_gray(image))
+        self.input_histogram.set_histogram(values)
 
     def _refresh_output_histogram(self) -> None:
         """Show the histogram of the panel currently selected as the output target."""

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import numpy as np
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QFrame, QLabel, QVBoxLayout, QWidget
 
@@ -27,6 +27,9 @@ class ImageViewer(QFrame):
         self.canvas = QLabel("Open an image or send an output here")
         self.canvas.setAlignment(Qt.AlignCenter)
         self.canvas.setStyleSheet("color:#6c7086; background:#11111b;")
+        # QLabel receives clicks itself, so the parent frame's mouse handler
+        # does not see clicks made directly on the image area.
+        self.canvas.installEventFilter(self)
         layout.addWidget(self.title)
         layout.addWidget(self.canvas, 1)
         self.set_active(False)
@@ -54,6 +57,11 @@ class ImageViewer(QFrame):
         self.selected.emit(self.viewer_id)
         super().mousePressEvent(event)
 
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802
+        if watched is self.canvas and event.type() == QEvent.MouseButtonPress:
+            self.selected.emit(self.viewer_id)
+        return super().eventFilter(watched, event)
+
     def resizeEvent(self, event) -> None:  # noqa: N802
         self._render()
         super().resizeEvent(event)
@@ -65,12 +73,59 @@ class ImageViewer(QFrame):
         self.canvas.setPixmap(pixmap.scaled(self.canvas.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
 
 
+class _HistogramPlot(QWidget):
+    """Paint the histogram in its own child widget, below the title."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.values: np.ndarray | None = None
+        self.setMinimumHeight(100)
+        self.setStyleSheet("background: transparent;")
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, False)
+        plot = self.rect().adjusted(38, 8, -8, -22)
+        if plot.width() <= 0 or plot.height() <= 0:
+            return
+
+        painter.setPen(QPen(QColor("#585b70"), 1))
+        painter.drawLine(plot.bottomLeft(), plot.bottomRight())
+        painter.drawLine(plot.bottomLeft(), plot.topLeft())
+
+        if self.values is None or self.values.size == 0:
+            painter.setPen(QColor("#6c7086"))
+            painter.drawText(plot, Qt.AlignCenter, "No image selected")
+            return
+
+        values = self.values[:256]
+        maximum = int(values.max())
+        if maximum <= 0:
+            return
+
+        # Fill one narrow bar per intensity. The previous frame-level drawing
+        # was obscured by the stylesheet/layout on some Qt platforms.
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor("#89b4fa"))
+        for index, count in enumerate(values):
+            if count <= 0:
+                continue
+            x0 = plot.left() + round(index * plot.width() / 256)
+            x1 = plot.left() + round((index + 1) * plot.width() / 256)
+            height = max(1, round(int(count) * plot.height() / maximum))
+            painter.drawRect(x0, plot.bottom() - height, max(1, x1 - x0), height)
+
+        painter.setPen(QColor("#a6adc8"))
+        painter.drawText(2, plot.top() + 5, "Count")
+        painter.drawText(plot.left() - 4, self.height() - 3, "0")
+        painter.drawText(plot.right() - 18, self.height() - 3, "255")
+
+
 class HistogramView(QFrame):
     """Lightweight 256-bin histogram plot rendered with Qt, not OpenCV."""
 
     def __init__(self, title: str) -> None:
         super().__init__()
-        self._histogram: np.ndarray | None = None
         self.setMinimumHeight(150)
         self.setFrameShape(QFrame.StyledPanel)
         layout = QVBoxLayout(self)
@@ -78,37 +133,11 @@ class HistogramView(QFrame):
         self.title = QLabel(title)
         self.title.setStyleSheet("font-weight:600; color:#cdd6f4;")
         layout.addWidget(self.title)
+        self.plot = _HistogramPlot(self)
+        layout.addWidget(self.plot, 1)
 
     def set_histogram(self, values: np.ndarray | None) -> None:
         """Display the 256-bin array returned by the project's histogram function."""
-        self._histogram = None if values is None else np.asarray(values).reshape(-1)
-        self.update()
-
-    def paintEvent(self, event) -> None:  # noqa: N802
-        super().paintEvent(event)
-        painter = QPainter(self)
-        plot = self.rect().adjusted(42, 32, -12, -24)
-        painter.setRenderHint(QPainter.Antialiasing, False)
-        painter.setPen(QPen(QColor("#585b70"), 1))
-        painter.drawLine(plot.bottomLeft(), plot.bottomRight())
-        painter.drawLine(plot.bottomLeft(), plot.topLeft())
-
-        if self._histogram is None or self._histogram.size == 0:
-            painter.setPen(QColor("#6c7086"))
-            painter.drawText(plot, Qt.AlignCenter, "No image selected")
-            return
-
-        values = self._histogram[:256]
-        maximum = int(values.max())
-        if maximum <= 0:
-            return
-        painter.setPen(QPen(QColor("#89b4fa"), 1))
-        for index, count in enumerate(values):
-            x = plot.left() + (index / 255) * plot.width()
-            y = plot.bottom() - (int(count) / maximum) * plot.height()
-            painter.drawLine(int(x), plot.bottom(), int(x), int(y))
-
-        painter.setPen(QColor("#a6adc8"))
-        painter.drawText(plot.left() - 30, plot.bottom() + 16, "0")
-        painter.drawText(plot.right() - 14, plot.bottom() + 16, "255")
+        self.plot.values = None if values is None else np.asarray(values).reshape(-1)
+        self.plot.update()
 
