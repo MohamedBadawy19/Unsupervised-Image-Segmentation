@@ -69,6 +69,7 @@ class MainWindow(QMainWindow):
         ]
         for index, viewer in enumerate(self.viewers):
             viewer.selected.connect(self._select_viewer)
+            viewer.pixel_clicked.connect(self._pick_seed)
             grid.addWidget(viewer, index // 2, index % 2)
         workspace_layout.addLayout(grid, 1)
         histogram_row = QHBoxLayout()
@@ -100,6 +101,17 @@ class MainWindow(QMainWindow):
         for viewer in self.viewers:
             viewer.set_active(viewer.viewer_id == viewer_id)
         self._show_input_histogram(self.viewers[viewer_id].image)
+
+    def _pick_seed(self, viewer_id, x, y):
+        # Clicks on the output window are ignored, only the original image sets the seed
+        if viewer_id == self.output_window.currentData():
+            return
+        if not self.sidebar.set_seed(x, y):
+            return
+        for viewer in self.viewers:
+            viewer.clear_marker()
+        self.viewers[viewer_id].set_marker(x, y)
+        self.statusBar().showMessage(f"Seed set to ({x}, {y})")
 
     def open_image(self) -> None:
         filename, _ = QFileDialog.getOpenFileName(
@@ -160,4 +172,3 @@ class MainWindow(QMainWindow):
         """Show the histogram of the panel currently selected as the output target."""
         image = self.viewers[self.output_window.currentData()].image
         self.output_histogram.set_histogram(None if image is None else histogram(to_gray(image)))
-

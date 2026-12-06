@@ -89,6 +89,16 @@ class Sidebar(QFrame):
                 control.setValue(default)
             self.form.addRow(label, control)
 
+    def set_seed(self, x, y):
+        # Returns False when Region Growing is not the selected operation
+        seed_x = self.params_box.findChild(QSpinBox, "seed_x")
+        seed_y = self.params_box.findChild(QSpinBox, "seed_y")
+        if seed_x is None or seed_y is None:
+            return False
+        seed_x.setValue(x)
+        seed_y.setValue(y)
+        return True
+    
     def parameters(self) -> dict:
         values = {}
         for index in range(self.form.rowCount()):
