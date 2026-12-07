@@ -194,10 +194,20 @@ class Sidebar(QScrollArea):
                 control.setValue(default)
             self.form.addRow(label_widget, control)
             self._watch_control(control)
+        if operation == "Local Threshold":
+            method_label = QLabel("Method")
+            method_label.setObjectName("parameterLabel")
+            method_box = QComboBox()
+            method_box.setObjectName("method")
+            method_box.addItems(["mean", "gaussian"])
+            self.form.addRow(method_label, method_box)
+            self._watch_control(method_box)
 
     def _watch_control(self, control):
         if isinstance(control, ParameterSlider):
             control.slider.valueChanged.connect(self.settings_changed)
+        elif isinstance(control, QComboBox):
+            control.currentTextChanged.connect(self.settings_changed)
         else:
             control.valueChanged.connect(self.settings_changed)
 
@@ -219,5 +229,7 @@ class Sidebar(QScrollArea):
         for index in range(self.form.rowCount()):
             field = self.form.itemAt(index, QFormLayout.FieldRole).widget()
             if field is not None and field.objectName():
-                values[field.objectName()] = field.value()
+                values[field.objectName()] = (
+                    field.currentText() if isinstance(field, QComboBox) else field.value()
+                )
         return values
