@@ -5,7 +5,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtGui import QAction, QKeySequence
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QAction, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
                                QLabel, QMainWindow, QMessageBox, QPushButton,
                                QStatusBar, QVBoxLayout, QWidget)
@@ -15,6 +16,9 @@ from gui.features import run_feature
 from gui.image_io import load_image, to_gray
 from gui.sidebar import Sidebar
 from gui.widgets import HistogramView, ImageViewer
+
+# Id of the large Magic Wand viewer (the four normal windows are 0 to 3)
+WAND_VIEWER_ID = 4
 
 
 @dataclass
@@ -34,6 +38,15 @@ class MainWindow(QMainWindow):
         self.resize(1350, 850)
         self._active_id = 0
         self._undo_stack: list[WorkspaceSnapshot] = []
+        self._focus_id = None
+        self._wand_on = False
+        self._seed_picked = False
+        self._live_undo_key = None
+        # Waits until changes stop (e.g. a slider drag) so the live run happens once
+        self._live_timer = QTimer(self)
+        self._live_timer.setSingleShot(True)
+        self._live_timer.setInterval(300)
+        self._live_timer.timeout.connect(self._run_live)
         self._setup_ui()
         self._setup_actions()
 
@@ -44,6 +57,9 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(8, 8, 8, 8)
         self.sidebar = Sidebar()
         self.sidebar.run_requested.connect(self._run_operation)
+        self.sidebar.settings_changed.connect(self._schedule_live_run)
+        self.sidebar.settings_changed.connect(self._hide_seed_marker)
+        self.sidebar.wand_toggled.connect(self._on_wand_toggled)
         layout.addWidget(self.sidebar)
 
         workspace = QWidget()
@@ -112,9 +128,19 @@ class MainWindow(QMainWindow):
             for index in range(4)
         ]
         for index, viewer in enumerate(self.viewers):
-            viewer.selected.connect(self._select_viewer)
+            viewer.selected.connect(self._on_viewer_selected)
             viewer.pixel_clicked.connect(self._pick_seed)
+            viewer.double_clicked.connect(self._toggle_focus)
+            viewer.message.connect(self._show_status)
             grid.addWidget(viewer, index // 2, index % 2)
+        # The Magic Wand viewer covers the whole grid area while it is visible
+        self.wand_viewer = ImageViewer("Magic Wand — click the image to select a region", WAND_VIEWER_ID)
+        self.wand_viewer.set_wand_mode()
+        self.wand_viewer.set_active(True)
+        self.wand_viewer.pixel_clicked.connect(self._pick_seed)
+        self.wand_viewer.message.connect(self._show_status)
+        self.wand_viewer.hide()
+        grid.addWidget(self.wand_viewer, 0, 0, 2, 2)
         workspace_layout.addLayout(grid, 1)
         histogram_row = QHBoxLayout()
         self.input_histogram = HistogramView("Input Histogram")
@@ -143,6 +169,8 @@ class MainWindow(QMainWindow):
         file_menu.addAction(undo_action)
         file_menu.addSeparator()
         file_menu.addAction(exit_action)
+        escape_shortcut = QShortcut(QKeySequence(Qt.Key_Escape), self)
+        escape_shortcut.activated.connect(self._leave_focus)
 
     def _select_viewer(self, viewer_id: int) -> None:
         self._active_id = viewer_id
@@ -151,15 +179,40 @@ class MainWindow(QMainWindow):
             viewer.set_active(viewer.viewer_id == viewer_id)
         self._show_input_histogram(self.viewers[viewer_id].image)
         self._update_role_badges()
+        self._refresh_wand_view()
+
+    def _on_viewer_selected(self, viewer_id):
+        """The user clicked a window: make it the input and update the live result."""
+        changed = viewer_id != self._active_id
+        self._select_viewer(viewer_id)
+        if changed:
+            self._schedule_live_run()
+
+    def _show_status(self, text):
+        self.statusBar().showMessage(text)
+
+    def _hide_seed_marker(self):
+        # The red seed marker only makes sense for Region Growing
+        if self.sidebar.operation.currentText() != "Region Growing":
+            for viewer in self.viewers:
+                viewer.clear_marker()
 
     def _pick_seed(self, viewer_id, x, y):
         # Any populated window can be reused as an input, including a prior output.
         if not self.sidebar.set_seed(x, y):
             return
+        self._seed_picked = True
         for viewer in self.viewers:
             viewer.clear_marker()
+        if viewer_id == WAND_VIEWER_ID:
+            # The Magic Wand shows the active input window, so mark the seed there
+            viewer_id = self._active_id
         self.viewers[viewer_id].set_marker(x, y)
         self.statusBar().showMessage(f"Seed set to ({x}, {y})")
+        if self._wand_on:
+            # Clicking in the Magic Wand selects right away, without waiting for the timer
+            self._live_timer.stop()
+            self._update_wand_mask()
 
     def open_image(self) -> None:
         filename, _ = QFileDialog.getOpenFileName(
@@ -171,8 +224,10 @@ class MainWindow(QMainWindow):
             image = load_image(filename)
             self._record_undo()
             self.viewers[self._active_id].set_image(image)
+            self._seed_picked = False
             self._show_input_histogram(self.viewers[self._active_id].image)
             self._refresh_output_histogram()
+            self._refresh_wand_view()
             self.statusBar().showMessage(f"Loaded {Path(filename).name}")
         except Exception as error:
             QMessageBox.critical(self, "Open failed", str(error))
@@ -186,6 +241,7 @@ class MainWindow(QMainWindow):
         self.viewers[self._active_id].clear()
         self.input_histogram.set_histogram(None)
         self._refresh_output_histogram()
+        self._refresh_wand_view()
         self.statusBar().showMessage(f"Cleared Window {self._active_id + 1}")
 
     def clear_all(self) -> None:
@@ -198,6 +254,7 @@ class MainWindow(QMainWindow):
             viewer.clear()
         self.input_histogram.set_histogram(None)
         self.output_histogram.set_histogram(None)
+        self._refresh_wand_view()
         self.statusBar().showMessage("Cleared all windows")
 
     def use_output_as_input(self) -> None:
@@ -238,6 +295,7 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("Nothing to undo")
             return
         snapshot = self._undo_stack.pop()
+        self._live_undo_key = None
         for viewer, image in zip(self.viewers, snapshot.images):
             if image is None:
                 viewer.clear()
@@ -250,6 +308,10 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("Undid the previous action")
 
     def _run_operation(self, operation: str, params: dict) -> None:
+        self._live_timer.stop()
+        if self._wand_on:
+            self._update_wand_mask()
+            return
         source = self.viewers[self._active_id].image
         if source is None:
             QMessageBox.information(self, "No image", "Load an image into the selected panel first.")
@@ -260,7 +322,7 @@ class MainWindow(QMainWindow):
             if result is None:
                 raise NotImplementedError(f"{operation} has not returned an image yet.")
             self._record_undo()
-            target.set_image(result)
+            target.set_image(result, keep_zoom=True)
             self.output_histogram.set_histogram(histogram(to_gray(result)))
             self._show_input_histogram(source)
             self.statusBar().showMessage(f"Completed: {operation} → Window {target.viewer_id + 1}")
@@ -270,6 +332,108 @@ class MainWindow(QMainWindow):
             )
         except Exception as error:
             QMessageBox.critical(self, "Operation failed", str(error))
+
+    def _schedule_live_run(self):
+        if self.sidebar.live_enabled():
+            self._live_timer.start()
+
+    def _run_live(self):
+        """Re-run the current operation quietly: problems go to the status bar, never a popup."""
+        if not self.sidebar.live_enabled():
+            return
+        if self._wand_on:
+            self._update_wand_mask()
+            return
+        source = self.viewers[self._active_id].image
+        if source is None:
+            self.statusBar().showMessage("Live update: load an image into the active window first")
+            return
+        output_id = self.output_window.currentData()
+        if output_id == self._active_id:
+            self.statusBar().showMessage("Live update paused: choose an output window different from the input")
+            return
+        operation = self.sidebar.operation.currentText()
+        try:
+            result = run_feature(operation, source, self.sidebar.parameters())
+            if result is None:
+                raise NotImplementedError
+            # One undo entry for a whole series of live runs of the same operation
+            key = (self._active_id, output_id, operation)
+            if key != self._live_undo_key:
+                self._record_undo()
+                self._live_undo_key = key
+            self.viewers[output_id].set_image(result, keep_zoom=True)
+            self.output_histogram.set_histogram(histogram(to_gray(result)))
+            self._show_input_histogram(source)
+            self.statusBar().showMessage(f"Live: {operation} → Window {output_id + 1}")
+        except NotImplementedError:
+            self.statusBar().showMessage(f"Live update: {operation} is not implemented yet")
+        except Exception as error:
+            self.statusBar().showMessage(f"Live update failed: {error}")
+
+    def _toggle_focus(self, viewer_id):
+        """Double-click: show only this window full size, or go back to the grid."""
+        if self._focus_id is None:
+            self._focus_id = viewer_id
+            self._select_viewer(viewer_id)
+            self.statusBar().showMessage(
+                f"Window {viewer_id + 1} full size — double-click or press Esc to go back"
+            )
+        else:
+            self._focus_id = None
+        self._apply_view_mode()
+
+    def _leave_focus(self):
+        if self._focus_id is not None and not self._wand_on:
+            self._focus_id = None
+            self._apply_view_mode()
+
+    def _apply_view_mode(self):
+        """Show the grid, a single focused window, or the Magic Wand window."""
+        for viewer in self.viewers:
+            in_focus = self._focus_id is None or viewer.viewer_id == self._focus_id
+            viewer.setVisible(in_focus and not self._wand_on)
+        self.wand_viewer.setVisible(self._wand_on)
+
+    def _on_wand_toggled(self, checked):
+        self._wand_on = checked
+        self._apply_view_mode()
+        if checked:
+            self._refresh_wand_view()
+            self.statusBar().showMessage("Magic Wand View — click the image to select a region")
+        else:
+            self.wand_viewer.clear()
+            self._schedule_live_run()
+
+    def _refresh_wand_view(self):
+        """Show the active input image in the Magic Wand window and redo the selection."""
+        if not self._wand_on:
+            return
+        image = self.viewers[self._active_id].image
+        if image is None:
+            self.wand_viewer.clear()
+            return
+        self.wand_viewer.set_image(image, keep_zoom=True)
+        self._update_wand_mask()
+
+    def _update_wand_mask(self):
+        if not self._seed_picked:
+            self.wand_viewer.set_outline(None)
+            self.statusBar().showMessage("Magic Wand: click the image to select a region")
+            return
+        source = self.viewers[self._active_id].image
+        if source is None:
+            self.wand_viewer.set_outline(None)
+            self.statusBar().showMessage("Magic Wand: load an image into the active window first")
+            return
+        try:
+            mask = run_feature("Region Growing", source, self.sidebar.parameters())
+        except Exception as error:
+            self.wand_viewer.set_outline(None)
+            self.statusBar().showMessage(f"Magic Wand failed: {error}")
+            return
+        self.wand_viewer.set_outline(mask)
+        self.statusBar().showMessage(f"Magic Wand: {int((mask > 0).sum())} pixels selected")
 
     def _show_input_histogram(self, image) -> None:
         """Render the supplied input using the team's histogram implementation."""
@@ -296,6 +460,7 @@ class MainWindow(QMainWindow):
 
     def _record_undo(self) -> None:
         """Save the current four-window workspace before a mutating action."""
+        self._live_undo_key = None
         images = [None if viewer.image is None else viewer.image.copy() for viewer in self.viewers]
         self._undo_stack.append(
             WorkspaceSnapshot(images, self._active_id, self.output_window.currentData())
