@@ -1,8 +1,10 @@
 """Main application window."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (QComboBox, QFileDialog, QGridLayout, QHBoxLayout,
                                QLabel, QMainWindow, QMessageBox, QPushButton,
@@ -15,6 +17,15 @@ from gui.sidebar import Sidebar
 from gui.widgets import HistogramView, ImageViewer
 
 
+@dataclass
+class WorkspaceSnapshot:
+    """Restorable state for a user-visible workspace action."""
+
+    images: list[np.ndarray | None]
+    active_id: int
+    output_id: int
+
+
 class MainWindow(QMainWindow):
     """Workspace with four image panels and a project-specific sidebar."""
     def __init__(self) -> None:
@@ -22,6 +33,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("Unsupervised Image Segmentation")
         self.resize(1350, 850)
         self._active_id = 0
+        self._undo_stack: list[WorkspaceSnapshot] = []
         self._setup_ui()
         self._setup_actions()
 
@@ -49,6 +61,9 @@ class MainWindow(QMainWindow):
         clear_all_button = QPushButton("Clear All")
         clear_all_button.clicked.connect(self.clear_all)
         toolbar.addWidget(clear_all_button)
+        self.undo_button = QPushButton("Undo")
+        self.undo_button.clicked.connect(self.undo)
+        toolbar.addWidget(self.undo_button)
         toolbar.addSpacing(12)
         toolbar.addWidget(QLabel("Output window:"))
         self.output_window = QComboBox()
@@ -58,6 +73,14 @@ class MainWindow(QMainWindow):
         self.output_window.setToolTip("Choose the panel that receives the operation result.")
         self.output_window.currentIndexChanged.connect(self._refresh_output_histogram)
         toolbar.addWidget(self.output_window)
+        use_output_button = QPushButton("Use Output as Input")
+        use_output_button.clicked.connect(self.use_output_as_input)
+        use_output_button.setToolTip("Select the chosen output window as the next input panel.")
+        toolbar.addWidget(use_output_button)
+        swap_button = QPushButton("Swap with Output")
+        swap_button.clicked.connect(self.swap_with_output)
+        swap_button.setToolTip("Swap the active panel with the chosen output window.")
+        toolbar.addWidget(swap_button)
         toolbar.addStretch(1)
         toolbar.addWidget(QLabel("Select an input panel, an operation, and an output window."))
         workspace_layout.addLayout(toolbar)
@@ -80,6 +103,7 @@ class MainWindow(QMainWindow):
         workspace_layout.addLayout(histogram_row)
         layout.addWidget(workspace, 1)
         self._select_viewer(0)
+        self._update_undo_state()
         self.setStatusBar(QStatusBar())
         self.statusBar().showMessage("Ready — load an image to begin")
 
@@ -87,11 +111,15 @@ class MainWindow(QMainWindow):
         open_action = QAction("Open Image…", self)
         open_action.setShortcut(QKeySequence.StandardKey.Open)
         open_action.triggered.connect(self.open_image)
+        undo_action = QAction("Undo", self)
+        undo_action.setShortcut(QKeySequence.StandardKey.Undo)
+        undo_action.triggered.connect(self.undo)
         exit_action = QAction("Exit", self)
         exit_action.setShortcut(QKeySequence.StandardKey.Quit)
         exit_action.triggered.connect(self.close)
         file_menu = self.menuBar().addMenu("&File")
         file_menu.addAction(open_action)
+        file_menu.addAction(undo_action)
         file_menu.addSeparator()
         file_menu.addAction(exit_action)
 
@@ -103,9 +131,7 @@ class MainWindow(QMainWindow):
         self._show_input_histogram(self.viewers[viewer_id].image)
 
     def _pick_seed(self, viewer_id, x, y):
-        # Clicks on the output window are ignored, only the original image sets the seed
-        if viewer_id == self.output_window.currentData():
-            return
+        # Any populated window can be reused as an input, including a prior output.
         if not self.sidebar.set_seed(x, y):
             return
         for viewer in self.viewers:
@@ -120,7 +146,9 @@ class MainWindow(QMainWindow):
         if not filename:
             return
         try:
-            self.viewers[self._active_id].set_image(load_image(filename))
+            image = load_image(filename)
+            self._record_undo()
+            self.viewers[self._active_id].set_image(image)
             self._show_input_histogram(self.viewers[self._active_id].image)
             self._refresh_output_histogram()
             self.statusBar().showMessage(f"Loaded {Path(filename).name}")
@@ -129,6 +157,10 @@ class MainWindow(QMainWindow):
 
     def clear_selected(self) -> None:
         """Clear only the currently selected input/output panel."""
+        if self.viewers[self._active_id].image is None:
+            self.statusBar().showMessage(f"Window {self._active_id + 1} is already empty")
+            return
+        self._record_undo()
         self.viewers[self._active_id].clear()
         self.input_histogram.set_histogram(None)
         self._refresh_output_histogram()
@@ -136,11 +168,64 @@ class MainWindow(QMainWindow):
 
     def clear_all(self) -> None:
         """Clear all four panels, leaving each available for new input or output."""
+        if not any(viewer.image is not None for viewer in self.viewers):
+            self.statusBar().showMessage("All windows are already empty")
+            return
+        self._record_undo()
         for viewer in self.viewers:
             viewer.clear()
         self.input_histogram.set_histogram(None)
         self.output_histogram.set_histogram(None)
         self.statusBar().showMessage("Cleared all windows")
+
+    def use_output_as_input(self) -> None:
+        """Make the selected output window the active input without copying data."""
+        output_id = self.output_window.currentData()
+        if self.viewers[output_id].image is None:
+            QMessageBox.information(self, "No output image", "The selected output window is empty.")
+            return
+        self._select_viewer(output_id)
+        self.statusBar().showMessage(f"Window {output_id + 1} is now the active input")
+
+    def swap_with_output(self) -> None:
+        """Swap the active panel and output target so results can be compared easily."""
+        output_id = self.output_window.currentData()
+        if output_id == self._active_id:
+            QMessageBox.information(self, "Choose another window", "Select a different output window to swap.")
+            return
+        self._record_undo()
+        source_image = self.viewers[self._active_id].image
+        output_image = self.viewers[output_id].image
+        if output_image is None:
+            self.viewers[self._active_id].clear()
+        else:
+            self.viewers[self._active_id].set_image(output_image)
+        if source_image is None:
+            self.viewers[output_id].clear()
+        else:
+            self.viewers[output_id].set_image(source_image)
+        self._select_viewer(self._active_id)
+        self._refresh_output_histogram()
+        self.statusBar().showMessage(
+            f"Swapped Window {self._active_id + 1} and Window {output_id + 1}"
+        )
+
+    def undo(self) -> None:
+        """Restore the workspace state before the most recent user action."""
+        if not self._undo_stack:
+            self.statusBar().showMessage("Nothing to undo")
+            return
+        snapshot = self._undo_stack.pop()
+        for viewer, image in zip(self.viewers, snapshot.images):
+            if image is None:
+                viewer.clear()
+            else:
+                viewer.set_image(image)
+        self.output_window.setCurrentIndex(snapshot.output_id)
+        self._select_viewer(snapshot.active_id)
+        self._refresh_output_histogram()
+        self._update_undo_state()
+        self.statusBar().showMessage("Undid the previous action")
 
     def _run_operation(self, operation: str, params: dict) -> None:
         source = self.viewers[self._active_id].image
@@ -152,6 +237,7 @@ class MainWindow(QMainWindow):
             result = run_feature(operation, source, params)
             if result is None:
                 raise NotImplementedError(f"{operation} has not returned an image yet.")
+            self._record_undo()
             target.set_image(result)
             self.output_histogram.set_histogram(histogram(to_gray(result)))
             self._show_input_histogram(source)
@@ -172,3 +258,17 @@ class MainWindow(QMainWindow):
         """Show the histogram of the panel currently selected as the output target."""
         image = self.viewers[self.output_window.currentData()].image
         self.output_histogram.set_histogram(None if image is None else histogram(to_gray(image)))
+
+    def _record_undo(self) -> None:
+        """Save the current four-window workspace before a mutating action."""
+        images = [None if viewer.image is None else viewer.image.copy() for viewer in self.viewers]
+        self._undo_stack.append(
+            WorkspaceSnapshot(images, self._active_id, self.output_window.currentData())
+        )
+        # Workspace images can be sizeable; keep undo history bounded.
+        if len(self._undo_stack) > 20:
+            self._undo_stack.pop(0)
+        self._update_undo_state()
+
+    def _update_undo_state(self) -> None:
+        self.undo_button.setEnabled(bool(self._undo_stack))

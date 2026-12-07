@@ -49,7 +49,7 @@ class ImageViewer(QFrame):
         """Remove the image while keeping this panel available as input or output."""
         self._image = None
         self._marker = None
-        self.canvas.setPixmap(None)
+        self.canvas.clear()
         self.canvas.setText("Open an image or send an output here")
 
     def set_active(self, active: bool) -> None:
