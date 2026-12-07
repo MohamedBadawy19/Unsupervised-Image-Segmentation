@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QButtonGroup, QComboBox, QDoubleSpinBox, QFormLayout, QFrame, QGroupBox,
+    QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QFrame, QGroupBox,
     QHBoxLayout, QLabel, QPushButton, QRadioButton, QScrollArea, QSlider,
     QSpinBox, QVBoxLayout, QWidget,
 )
@@ -45,6 +45,8 @@ class Sidebar(QScrollArea):
     """Task-2-style sidebar that emits operation requests and owns no images."""
 
     run_requested = Signal(str, dict)
+    settings_changed = Signal()
+    wand_toggled = Signal(bool)
 
     def __init__(self) -> None:
         super().__init__()
@@ -69,9 +71,11 @@ class Sidebar(QScrollArea):
         layout.addWidget(subtitle)
 
         parameters_section = self._build_parameters_section()
+        # Built before the operation section, which needs the Magic Wand checkbox
+        run_section = self._build_run_section()
         layout.addWidget(self._build_operation_section())
         layout.addWidget(parameters_section)
-        layout.addWidget(self._build_run_section())
+        layout.addWidget(run_section)
         layout.addStretch(1)
 
 
@@ -119,12 +123,22 @@ class Sidebar(QScrollArea):
         hint = QLabel("The active window is used as input. Choose a destination in the workspace bar.")
         hint.setWordWrap(True)
         hint.setObjectName("sidebarHint")
+        self.live_checkbox = QCheckBox("Live update")
+        self.live_checkbox.setChecked(False)
+        self.live_checkbox.setToolTip("Re-run the operation automatically when something changes.")
+        self.live_checkbox.toggled.connect(self.settings_changed)
+        self.wand_checkbox = QCheckBox("Magic Wand View")
+        self.wand_checkbox.setToolTip("One large window: click the image to select a region.")
+        self.wand_checkbox.setVisible(False)
+        self.wand_checkbox.toggled.connect(self.wand_toggled)
         self.run_button = QPushButton("▶  Apply Operation")
         self.run_button.setObjectName("runButton")
         self.run_button.clicked.connect(
             lambda: self.run_requested.emit(self.operation.currentText(), self.parameters())
         )
         layout.addWidget(hint)
+        layout.addWidget(self.live_checkbox)
+        layout.addWidget(self.wand_checkbox)
         layout.addWidget(self.run_button)
         return box
 
@@ -136,6 +150,18 @@ class Sidebar(QScrollArea):
         self._populate_parameters(self.operation.currentText())
 
     def _populate_parameters(self, operation: str) -> None:
+        self._update_wand_checkbox(operation)
+        self._build_parameter_controls(operation)
+        self.settings_changed.emit()
+
+    def _update_wand_checkbox(self, operation):
+        # The Magic Wand only exists for Region Growing
+        is_region_growing = operation == "Region Growing"
+        if not is_region_growing and self.wand_checkbox.isChecked():
+            self.wand_checkbox.setChecked(False)
+        self.wand_checkbox.setVisible(is_region_growing)
+
+    def _build_parameter_controls(self, operation: str) -> None:
         while self.form.rowCount():
             self.form.removeRow(0)
         specs = {
@@ -167,6 +193,16 @@ class Sidebar(QScrollArea):
                 control.setRange(low, high)
                 control.setValue(default)
             self.form.addRow(label_widget, control)
+            self._watch_control(control)
+
+    def _watch_control(self, control):
+        if isinstance(control, ParameterSlider):
+            control.slider.valueChanged.connect(self.settings_changed)
+        else:
+            control.valueChanged.connect(self.settings_changed)
+
+    def live_enabled(self):
+        return self.live_checkbox.isChecked()
 
     def set_seed(self, x: int, y: int) -> bool:
         """Set Region Growing's seed controls after an image click."""
