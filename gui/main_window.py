@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 from PySide6.QtGui import QAction, QKeySequence
-from PySide6.QtWidgets import (QComboBox, QFileDialog, QGridLayout, QHBoxLayout,
+from PySide6.QtWidgets import (QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
                                QLabel, QMainWindow, QMessageBox, QPushButton,
                                QStatusBar, QVBoxLayout, QWidget)
 
@@ -48,15 +48,34 @@ class MainWindow(QMainWindow):
 
         workspace = QWidget()
         workspace_layout = QVBoxLayout(workspace)
-        toolbar = QHBoxLayout()
+        workspace_layout.setContentsMargins(0, 0, 0, 0)
+        workspace_layout.setSpacing(8)
+        workspace_header = QFrame()
+        workspace_header.setObjectName("workspaceHeader")
+        header_layout = QHBoxLayout(workspace_header)
+        header_layout.setContentsMargins(12, 8, 12, 8)
+        header_title = QLabel("SEGMENTATION WORKSPACE")
+        header_title.setObjectName("workspaceTitle")
+        header_subtitle = QLabel("Four reusable input / output windows")
+        header_subtitle.setObjectName("workspaceSubtitle")
+        header_layout.addWidget(header_title)
+        header_layout.addWidget(header_subtitle)
+        header_layout.addStretch(1)
+        workspace_layout.addWidget(workspace_header)
+        toolbar_frame = QFrame()
+        toolbar_frame.setObjectName("workspaceToolbar")
+        toolbar = QHBoxLayout(toolbar_frame)
+        toolbar.setContentsMargins(10, 6, 10, 6)
+        toolbar.setSpacing(7)
         toolbar.addWidget(QLabel("Active panel:"))
         self.active_label = QLabel("1")
         toolbar.addWidget(self.active_label)
         open_button = QPushButton("Open Image")
         open_button.clicked.connect(self.open_image)
         toolbar.addWidget(open_button)
-        clear_selected_button = QPushButton("Clear Selected")
+        clear_selected_button = QPushButton("Clear")
         clear_selected_button.clicked.connect(self.clear_selected)
+        clear_selected_button.setToolTip("Clear the active window")
         toolbar.addWidget(clear_selected_button)
         clear_all_button = QPushButton("Clear All")
         clear_all_button.clicked.connect(self.clear_all)
@@ -65,25 +84,27 @@ class MainWindow(QMainWindow):
         self.undo_button.clicked.connect(self.undo)
         toolbar.addWidget(self.undo_button)
         toolbar.addSpacing(12)
-        toolbar.addWidget(QLabel("Output window:"))
+        toolbar.addWidget(QLabel("Output:"))
         self.output_window = QComboBox()
         for index in range(4):
             self.output_window.addItem(f"Window {index + 1}", index)
         self.output_window.setCurrentIndex(1)
         self.output_window.setToolTip("Choose the panel that receives the operation result.")
-        self.output_window.currentIndexChanged.connect(self._refresh_output_histogram)
+        self.output_window.currentIndexChanged.connect(self._on_output_window_changed)
         toolbar.addWidget(self.output_window)
-        use_output_button = QPushButton("Use Output as Input")
+        use_output_button = QPushButton("Use as Input")
         use_output_button.clicked.connect(self.use_output_as_input)
         use_output_button.setToolTip("Select the chosen output window as the next input panel.")
         toolbar.addWidget(use_output_button)
-        swap_button = QPushButton("Swap with Output")
+        swap_button = QPushButton("Swap")
         swap_button.clicked.connect(self.swap_with_output)
         swap_button.setToolTip("Swap the active panel with the chosen output window.")
         toolbar.addWidget(swap_button)
         toolbar.addStretch(1)
-        toolbar.addWidget(QLabel("Select an input panel, an operation, and an output window."))
-        workspace_layout.addLayout(toolbar)
+        hint = QLabel("Select input → choose output → apply")
+        hint.setObjectName("workspaceHint")
+        toolbar.addWidget(hint)
+        workspace_layout.addWidget(toolbar_frame)
 
         grid = QGridLayout()
         self.viewers = [
@@ -129,6 +150,7 @@ class MainWindow(QMainWindow):
         for viewer in self.viewers:
             viewer.set_active(viewer.viewer_id == viewer_id)
         self._show_input_histogram(self.viewers[viewer_id].image)
+        self._update_role_badges()
 
     def _pick_seed(self, viewer_id, x, y):
         # Any populated window can be reused as an input, including a prior output.
@@ -258,6 +280,19 @@ class MainWindow(QMainWindow):
         """Show the histogram of the panel currently selected as the output target."""
         image = self.viewers[self.output_window.currentData()].image
         self.output_histogram.set_histogram(None if image is None else histogram(to_gray(image)))
+
+    def _on_output_window_changed(self) -> None:
+        self._refresh_output_histogram()
+        self._update_role_badges()
+
+    def _update_role_badges(self) -> None:
+        """Mark the reusable windows currently routed as input and output."""
+        output_id = self.output_window.currentData()
+        for viewer in self.viewers:
+            is_input = viewer.viewer_id == self._active_id
+            is_output = viewer.viewer_id == output_id
+            role = "BOTH" if is_input and is_output else "INPUT" if is_input else "OUTPUT" if is_output else ""
+            viewer.set_role(role)
 
     def _record_undo(self) -> None:
         """Save the current four-window workspace before a mutating action."""

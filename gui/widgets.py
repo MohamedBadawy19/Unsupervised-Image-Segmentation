@@ -4,7 +4,7 @@ from __future__ import annotations
 import numpy as np
 from PySide6.QtCore import QEvent, QPointF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
-from PySide6.QtWidgets import QFrame, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from gui.image_io import to_pixmap
 
@@ -24,15 +24,23 @@ class ImageViewer(QFrame):
         self.setMinimumSize(230, 180)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(5, 5, 5, 5)
+        header = QWidget()
+        header_layout = QHBoxLayout(header)
+        header_layout.setContentsMargins(2, 0, 2, 0)
         self.title = QLabel(title)
         self.title.setStyleSheet("font-weight:600; color:#cdd6f4; padding:3px;")
+        self.badge = QLabel()
+        self.badge.setVisible(False)
+        header_layout.addWidget(self.title)
+        header_layout.addStretch(1)
+        header_layout.addWidget(self.badge)
         self.canvas = QLabel("Open an image or send an output here")
         self.canvas.setAlignment(Qt.AlignCenter)
         self.canvas.setStyleSheet("color:#6c7086; background:#11111b;")
         # QLabel receives clicks itself, so the parent frame's mouse handler
         # does not see clicks made directly on the image area.
         self.canvas.installEventFilter(self)
-        layout.addWidget(self.title)
+        layout.addWidget(header)
         layout.addWidget(self.canvas, 1)
         self.set_active(False)
 
@@ -56,6 +64,24 @@ class ImageViewer(QFrame):
         self._active = active
         color = "#89b4fa" if active else "#313244"
         self.setStyleSheet(f"ImageViewer {{ border: 2px solid {color}; border-radius:6px; background:#1e1e2e; }}")
+
+    def set_role(self, role: str) -> None:
+        """Show a small routing badge matching Task 2's window affordances."""
+        if not role:
+            self.badge.hide()
+            return
+        colors = {
+            "INPUT": ("#a6e3a1", "#1e1e2e"),
+            "OUTPUT": ("#89b4fa", "#11111b"),
+            "BOTH": ("#f9e2af", "#1e1e2e"),
+        }
+        background, foreground = colors[role]
+        self.badge.setText(role)
+        self.badge.setStyleSheet(
+            f"font-size:9px;font-weight:bold;padding:2px 6px;border-radius:3px;"
+            f"background:{background};color:{foreground};"
+        )
+        self.badge.show()
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         self.selected.emit(self.viewer_id)
